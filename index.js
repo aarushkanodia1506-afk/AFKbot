@@ -1,5 +1,6 @@
 const net = require('net');
 const crypto = require('crypto');
+const zlib = require('zlib');
 
 const HOST = 'blazex1506.mcsh.gg';
 const PORT = 25565;
@@ -33,9 +34,19 @@ function writeString(str) {
   return Buffer.concat([writeVarInt(b.length), b]);
 }
 
-function makePacket(id, data = Buffer.alloc(0)) {
-  const payload = Buffer.concat([writeVarInt(id), data]);
-  return Buffer.concat([writeVarInt(payload.length), payload]);
+function makePacket(id, data = Buffer.alloc(0), threshold = -1) {
+  const rawPayload = Buffer.concat([writeVarInt(id), data]);
+  if (threshold < 0) {
+    return Buffer.concat([writeVarInt(rawPayload.length), rawPayload]);
+  }
+  if (rawPayload.length >= threshold) {
+    const compressed = zlib.deflateSync(rawPayload);
+    const body = Buffer.concat([writeVarInt(rawPayload.length), compressed]);
+    return Buffer.concat([writeVarInt(body.length), body]);
+  } else {
+    const body = Buffer.concat([writeVarInt(0), rawPayload]);
+    return Buffer.concat([writeVarInt(body.length), body]);
+  }
 }
 
 function offlineUUID(name) {
@@ -45,7 +56,7 @@ function offlineUUID(name) {
   return hash;
 }
 
-function sendChat(socket, msg) {
+function sendChat(socket, msg, threshold) {
   const timestamp = BigInt(Date.now());
   const salt = BigInt(0);
   const sigFlag = Buffer.from([0x00]);
@@ -55,7 +66,7 @@ function sendChat(socket, msg) {
   const buf = Buffer.alloc(16);
   buf.writeBigInt64BE(timestamp, 0);
   buf.writeBigInt64BE(salt, 8);
-  socket.write(makePacket(0x08, Buffer.concat([writeString(msg), buf, sigFlag, msgCount, ack, checksum])));
+  socket.write(makePacket(0x08, Buffer.concat([writeString(msg), buf, sigFlag, msgCount, ack, checksum]), threshold));
 }
 
 function pingServer(callback) {
@@ -66,8 +77,8 @@ function pingServer(callback) {
   s.on('connect', () => {
     const portBuf = Buffer.alloc(2);
     portBuf.writeUInt16BE(PORT, 0);
-    s.write(makePacket(0x00, Buffer.concat([writeVarInt(775), writeString(HOST), portBuf, writeVarInt(1)])));
-    s.write(makePacket(0x00));
+    s.write(makePacket(0x00, Buffer.concat([writeVarInt(775), writeString(HOST), portBuf, writeVarInt(1)]), -1));
+    s.write(makePacket(0x00, Buffer.alloc(0), -1));
   });
 
   s.on('data', (chunk) => {
@@ -85,7 +96,6 @@ function pingServer(callback) {
         console.log('Server Ping Info -> Version:', info.version.name, '| Protocol:', info.version.protocol);
         callback(info.version.protocol);
       } catch (e) {
-        console.log('Raw Ping Response:', jsonStr);
         callback(775);
       }
     }
@@ -105,6 +115,7 @@ function createBot() {
 
     const socket = net.createConnection({ host: HOST, port: PORT });
     let state = 'login';
+    let threshold = -1;
     let recvBuf = Buffer.alloc(0);
     let keepAliveTimer = null;
 
@@ -112,8 +123,8 @@ function createBot() {
       console.log('Connected! Logging in with protocol', detectedProtocol);
       const portBuf = Buffer.alloc(2);
       portBuf.writeUInt16BE(PORT, 0);
-      socket.write(makePacket(0x00, Buffer.concat([writeVarInt(detectedProtocol), writeString(HOST), portBuf, writeVarInt(2)])));
-      socket.write(makePacket(0x00, Buffer.concat([writeString(USERNAME), offlineUUID(USERNAME)])));
+      socket.write(makePacket(0x00, Buffer.concat([writeVarInt(detectedProtocol), writeString(HOST), portBuf, writeVarInt(2)]), -1));
+      socket.write(makePacket(0x00, Buffer.concat([writeString(USERNAME), offlineUUID(USERNAME)]), -1));
     });
 
     socket.on('data', (chunk) => {
@@ -121,8 +132,16 @@ function createBot() {
       while (true) {
         const lenRes = readVarInt(recvBuf, 0);
         if (!lenRes || recvBuf.length < lenRes.size + lenRes.value) break;
-        const packetData = recvBuf.subarray(lenRes.size, lenRes.size + lenRes.value);
+        let rawPkt = recvBuf.subarray(lenRes.size, lenRes.size + lenRes.value);
         recvBuf = recvBuf.subarray(lenRes.size + lenRes.value);
+
+        let packetData = rawPkt;
+        if (threshold >= 0) {
+          const dataLenRes = readVarInt(rawPkt, 0);
+          if (!dataLenRes) continue;
+          const compressedBody = rawPkt.subarray(dataLenRes.size);
+          packetData = dataLenRes.value === 0 ? compressedBody : zlib.inflateSync(compressedBody);
+        }
 
         const idRes = readVarInt(packetData, 0);
         if (!idRes) continue;
@@ -132,45 +151,63 @@ function createBot() {
         if (state === 'login') {
           if (id === 0x00) {
             console.log('Kicked during login:', body.toString('utf8'));
-          } else if (id === 0x01) {
-            console.log('Kicked: Server has online-mode=true! Set online-mode=false in server.properties.');
           } else if (id === 0x02) {
             console.log('Login success! Entering configuration...');
-            socket.write(makePacket(0x03));
+            socket.write(makePacket(0x03, Buffer.alloc(0), threshold)); // Login Acknowledged
             state = 'config';
+
+            // Send Client Brand & Client Information immediately
+            socket.write(makePacket(0x02, Buffer.concat([writeString('minecraft:brand'), writeString('vanilla')]), threshold));
+            const clientInfo = Buffer.concat([
+              writeString('en_US'),
+              Buffer.from([0x04]),       // View distance: 4 chunks
+              writeVarInt(0),            // Chat mode: enabled
+              Buffer.from([0x01]),       // Chat colors: true
+              Buffer.from([0x7F]),       // Displayed skin parts: all
+              writeVarInt(1),            // Main hand: right
+              Buffer.from([0x00, 0x01, 0x00]) // Text filtering, allow server listings, particle status
+            ]);
+            socket.write(makePacket(0x00, clientInfo, threshold));
           } else if (id === 0x03) {
-            console.log('Compression requested (set network-compression-threshold=-1 in server.properties)');
+            const threshRes = readVarInt(body, 0);
+            if (threshRes) {
+              threshold = threshRes.value;
+              console.log('Compression enabled with threshold:', threshold);
+            }
           }
         } else if (state === 'config') {
-          if (id === 0x04) {
-            socket.write(makePacket(0x04, body));
+          if (id === 0x02) {
+            console.log('Kicked during config:', body.toString('utf8'));
+          } else if (id === 0x04) {
+            socket.write(makePacket(0x04, body, threshold)); // Keep Alive
           } else if (id === 0x09) {
             const uuid = body.subarray(0, 16);
             console.log('Resource pack requested. Accepting...');
-            socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(3)])));
-            socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(0)])));
+            socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(3)]), threshold));
+            socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(0)]), threshold));
           } else if (id === 0x03) {
             console.log('Bot joined the server!');
-            socket.write(makePacket(0x03));
+            socket.write(makePacket(0x03, Buffer.alloc(0), threshold)); // Acknowledge Finish Configuration
             state = 'play';
 
             setTimeout(() => {
-              sendChat(socket, '/register BotPass123 BotPass123');
-              setTimeout(() => sendChat(socket, '/login BotPass123'), 2500);
+              sendChat(socket, '/register BotPass123 BotPass123', threshold);
+              setTimeout(() => sendChat(socket, '/login BotPass123', threshold), 2500);
             }, 3000);
 
             keepAliveTimer = setInterval(() => {
-              if (state === 'play') socket.write(makePacket(0x3C, writeVarInt(0)));
+              if (state === 'play') socket.write(makePacket(0x3C, writeVarInt(0), threshold));
             }, 30000);
           } else if (id === 0x0E) {
-            socket.write(makePacket(0x07, writeVarInt(0)));
+            console.log('Replying to Known Packs...');
+            socket.write(makePacket(0x07, writeVarInt(0), threshold));
           }
         } else if (state === 'play') {
           if (id === 0x2B) {
-            socket.write(makePacket(0x1B, body));
+            socket.write(makePacket(0x1B, body, threshold));
           } else if (id === 0x46) {
             const tpId = readVarInt(body, 0);
-            if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value)));
+            if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
           } else if (id === 0x20) {
             console.log('Kicked from server:', body.toString('utf8'));
           }

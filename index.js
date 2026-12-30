@@ -175,19 +175,21 @@ function createBot() {
             }
           }
         } else if (state === 'config') {
-          console.log('Config packet ID: 0x' + id.toString(16).padStart(2, '0'), '| len:', body.length);
           if (id === 0x02) {
             console.log('Kicked during config:', body.toString('utf8'));
           } else if (id === 0x04) {
-            socket.write(makePacket(0x04, body, threshold));
+            socket.write(makePacket(0x04, body, threshold)); // Keep Alive
           } else if (id === 0x09) {
             const uuid = body.subarray(0, 16);
             console.log('Resource pack requested. Accepting...');
             socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(3)]), threshold));
             socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(0)]), threshold));
+          } else if (id === 0x12) {
+            console.log('Accepting Code of Conduct...');
+            socket.write(makePacket(0x09, Buffer.alloc(0), threshold)); // Accept Code of Conduct
           } else if (id === 0x03) {
             console.log('Bot joined the server!');
-            socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
+            socket.write(makePacket(0x03, Buffer.alloc(0), threshold)); // Acknowledge Finish Configuration
             state = 'play';
 
             setTimeout(() => {

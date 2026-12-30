@@ -153,19 +153,18 @@ function createBot() {
             console.log('Kicked during login:', body.toString('utf8'));
           } else if (id === 0x02) {
             console.log('Login success! Entering configuration...');
-            socket.write(makePacket(0x03, Buffer.alloc(0), threshold)); // Login Acknowledged
+            socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'config';
 
-            // Send Client Brand & Client Information immediately
             socket.write(makePacket(0x02, Buffer.concat([writeString('minecraft:brand'), writeString('vanilla')]), threshold));
             const clientInfo = Buffer.concat([
               writeString('en_US'),
-              Buffer.from([0x04]),       // View distance: 4 chunks
-              writeVarInt(0),            // Chat mode: enabled
-              Buffer.from([0x01]),       // Chat colors: true
-              Buffer.from([0x7F]),       // Displayed skin parts: all
-              writeVarInt(1),            // Main hand: right
-              Buffer.from([0x00, 0x01, 0x00]) // Text filtering, allow server listings, particle status
+              Buffer.from([0x04]),
+              writeVarInt(0),
+              Buffer.from([0x01]),
+              Buffer.from([0x7F]),
+              writeVarInt(1),
+              Buffer.from([0x00, 0x01, 0x00])
             ]);
             socket.write(makePacket(0x00, clientInfo, threshold));
           } else if (id === 0x03) {
@@ -176,10 +175,11 @@ function createBot() {
             }
           }
         } else if (state === 'config') {
+          console.log('Config packet ID: 0x' + id.toString(16).padStart(2, '0'), '| len:', body.length);
           if (id === 0x02) {
             console.log('Kicked during config:', body.toString('utf8'));
           } else if (id === 0x04) {
-            socket.write(makePacket(0x04, body, threshold)); // Keep Alive
+            socket.write(makePacket(0x04, body, threshold));
           } else if (id === 0x09) {
             const uuid = body.subarray(0, 16);
             console.log('Resource pack requested. Accepting...');
@@ -187,7 +187,7 @@ function createBot() {
             socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(0)]), threshold));
           } else if (id === 0x03) {
             console.log('Bot joined the server!');
-            socket.write(makePacket(0x03, Buffer.alloc(0), threshold)); // Acknowledge Finish Configuration
+            socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'play';
 
             setTimeout(() => {

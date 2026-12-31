@@ -196,12 +196,10 @@ function createBot() {
             }, 3000);
           }
         } else if (state === 'play') {
-          // Print non-chunk packets during first 5 seconds so we see exact KeepAlive & Position IDs
           if (Date.now() - playJoinTime < 5000 && body.length < 200) {
             console.log(`[PLAY PKT] id=0x${id.toString(16)} len=${body.length}`);
           }
 
-          // Synchronize Player Position in Protocol 775 is always 61 bytes (VarInt tpId + 6 doubles + 2 floats + int flags)
           if (body.length >= 60 && body.length <= 65 && id >= 0x40 && id <= 0x48) {
             const tpId = readVarInt(body, 0);
             if (tpId && tpId.value >= 0 && tpId.value < 100) {
@@ -210,7 +208,6 @@ function createBot() {
             }
           }
 
-          // Clientbound KeepAlive in Protocol 775 (0x2B or 0x26 or 0x27, 8-byte Long) -> 0x1C
           if (body.length === 8 && (id === 0x2B || id === 0x26 || id === 0x27 || id === 0x28)) {
             console.log(`KeepAlive received (0x${id.toString(16)}) -> replying 0x1C`);
             socket.write(makePacket(0x1C, body, threshold));

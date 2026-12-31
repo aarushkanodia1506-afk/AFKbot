@@ -62,8 +62,8 @@ function offlineUUID(name) {
 
 function sendCommand(socket, cmd, threshold) {
   const cleanCmd = cmd.startsWith('/') ? cmd.slice(1) : cmd;
-  // Serverbound Chat Command in Protocol 775 (0x08)
-  socket.write(makePacket(0x08, writeString(cleanCmd), threshold));
+  // 0x07 = CHAT_COMMAND (unsigned) in Protocol 775
+  socket.write(makePacket(0x07, writeString(cleanCmd), threshold));
 }
 
 function pingServer(callback) {
@@ -112,7 +112,6 @@ function createBot() {
     let threshold = -1;
     let recvBuf = Buffer.alloc(0);
     let reconnecting = false;
-    let posX = 0, posY = 64, posZ = 0;
     let antiAfkTimer = null;
 
     const scheduleReconnect = () => {
@@ -188,8 +187,8 @@ function createBot() {
             socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'play';
 
-            // Send Client Tick End (0x0D) & initial position tick so Paper keeps the connection alive
-            socket.write(makePacket(0x0D, Buffer.alloc(0), threshold));
+            // 0x2C = PLAYER_LOADED in Protocol 775 (tells Paper the client finished loading into Play)
+            socket.write(makePacket(0x2C, Buffer.alloc(0), threshold));
 
             setTimeout(() => {
               if (!socket.destroyed) {
@@ -200,44 +199,25 @@ function createBot() {
               }
             }, 3000);
 
-            // Subtle periodic tick / position heartbeat every 20s to prevent AFK or read timeouts
+            // 0x3F = SWING (main hand = 0) every 25s as safe anti-AFK heartbeat
             clearInterval(antiAfkTimer);
             antiAfkTimer = setInterval(() => {
-              if (socket.destroyed || state !== 'play') return;
-              const posBuf = Buffer.alloc(25);
-              posBuf.writeDoubleBE(posX, 0);
-              posBuf.writeDoubleBE(posY, 8);
-              posBuf.writeDoubleBE(posZ, 16);
-              posBuf.writeUInt8(0x01, 24); // onGround = true
-              // Set Player Position (0x1E in Protocol 775)
-              socket.write(makePacket(0x1E, posBuf, threshold));
-            }, 20000);
+              if (!socket.destroyed && state === 'play') {
+                socket.write(makePacket(0x3F, writeVarInt(0), threshold));
+              }
+            }, 25000);
           }
         } else if (state === 'play') {
-          // Clientbound Keep Alive (8-byte Long payload) -> Serverbound Keep Alive (0x1C in Protocol 775)
+          // 8-byte Long Keep Alive -> 0x1C (KEEP_ALIVE in Protocol 775)
           if (body.length === 8 && id >= 0x20 && id <= 0x38) {
             socket.write(makePacket(0x1C, body, threshold));
           } else if (id >= 0x42 && id <= 0x4E && body.length >= 26) {
-            // Synchronize Player Position -> Confirm Teleportation (0x00) + Set Player Position & Rotation (0x1F)
+            // Confirm Teleportation (0x00 ACCEPT_TELEPORTATION)
             const tpId = readVarInt(body, 0);
             if (tpId) {
-              const offset = tpId.size;
-              if (body.length >= offset + 24) {
-                posX = body.readDoubleBE(offset);
-                posY = body.readDoubleBE(offset + 8);
-                posZ = body.readDoubleBE(offset + 16);
-              }
               socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
-              const ackPos = Buffer.alloc(33);
-              ackPos.writeDoubleBE(posX, 0);
-              ackPos.writeDoubleBE(posY, 8);
-              ackPos.writeDoubleBE(posZ, 16);
-              ackPos.writeFloatBE(0, 24); // yaw
-              ackPos.writeFloatBE(0, 28); // pitch
-              ackPos.writeUInt8(0x01, 32); // onGround = true
-              socket.write(makePacket(0x1F, ackPos, threshold));
             }
-          } else if ((id === 0x20 || id === 0x21 || id === 0x22) && body.length > 8) {
+          } else if (id === 0x20 && body.length > 8) {
             console.log('Kicked from server:', body.toString('utf8'));
           }
         }

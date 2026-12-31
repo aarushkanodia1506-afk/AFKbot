@@ -180,13 +180,13 @@ function createBot() {
             }, 3000);
           }
         } else if (state === 'play') {
-          // Clientbound Keep Alive (0x2B or 0x2C, 8 bytes) -> Serverbound Keep Alive (0x1C)
-          if ((id === 0x2B || id === 0x2C) && body.length === 8) {
+          // Echo any 8-byte Keep Alive packet (0x2B..0x2F) back on 0x1C
+          if (id >= 0x2A && id <= 0x30 && body.length === 8) {
             socket.write(makePacket(0x1C, body, threshold));
-          } else if (id === 0x46 || id === 0x47) {
+          } else if (id >= 0x45 && id <= 0x49) {
             const tpId = readVarInt(body, 0);
             if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
-          } else if (id === 0x20 || id === 0x21) {
+          } else if (id === 0x20 || id === 0x21 || id === 0x22) {
             console.log('Kicked from server:', body.toString('utf8'));
           }
         }

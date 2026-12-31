@@ -3,11 +3,11 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 
 // ================= CONFIGURATION =================
-const HOST = 'YOUR_SERVER_IP';
+const HOST = 'blazex1506.mcsh.gg';
 const PORT = 25565;
 const USERNAME = 'AFKBot';
-const PASSWORD = 'YOUR_BOT_PASSWORD';
-const PROTOCOL_VERSION = 774; // Forces 1.21.11 so ViaBackwards translates packets
+const PASSWORD = 'BotPass123';
+const PROTOCOL_VERSION = 774; // Forces 1.21.11 so ViaBackwards handles packet translation
 const RECONNECT_DELAY = 10000;
 // =================================================
 
@@ -63,7 +63,6 @@ function offlineUUID(name) {
 
 function sendCommand(socket, cmd, threshold) {
   const cleanCmd = cmd.startsWith('/') ? cmd.slice(1) : cmd;
-  // Serverbound Chat Command (0x07 in Protocol 774)
   socket.write(makePacket(0x07, writeString(cleanCmd), threshold));
 }
 
@@ -179,24 +178,19 @@ function createBot() {
           if (id === 0x02) {
             console.log('Kicked during config:', body.toString('utf8'));
           } else if (id === 0x04) {
-            // Config Keep Alive
             socket.write(makePacket(0x04, body, threshold));
           } else if (id === 0x0E) {
-            // Select Known Packs
             socket.write(makePacket(0x07, writeVarInt(0), threshold));
           } else if (id === 0x09) {
-            // Resource Pack Push
             const uuid = body.subarray(0, 16);
             console.log('Resource pack requested. Accepting...');
             socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(3)]), threshold));
             socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(0)]), threshold));
           } else if (id === 0x03) {
-            // Finish Configuration -> Play State
             console.log('Bot joined the server!');
             socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'play';
 
-            // Authenticate with your server's login plugin
             setTimeout(() => {
               if (!socket.destroyed) {
                 sendCommand(socket, `register ${PASSWORD} ${PASSWORD}`, threshold);
@@ -207,15 +201,12 @@ function createBot() {
             }, 3000);
           }
         } else if (state === 'play') {
-          // Clientbound Keep Alive (0x2B in Protocol 774, 8 bytes) -> Respond with 0x1C
           if (id === 0x2B && body.length === 8) {
             socket.write(makePacket(0x1C, body, threshold));
           } else if (id === 0x46) {
-            // Synchronize Player Position -> Confirm Teleportation (0x00)
             const tpId = readVarInt(body, 0);
             if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
           } else if (id === 0x20) {
-            // Play Disconnect
             console.log('Kicked from server:', body.toString('utf8'));
           }
         }

@@ -5,7 +5,6 @@ const zlib = require('zlib');
 const HOST = 'blazex1506.mcsh.gg';
 const PORT = 25565;
 const USERNAME = 'AFKBot';
-const PASSWORD = 'BotPass123';
 
 function writeVarInt(val) {
   const bytes = [];
@@ -55,22 +54,6 @@ function offlineUUID(name) {
   hash[6] = (hash[6] & 0x0f) | 0x30;
   hash[8] = (hash[8] & 0x3f) | 0x80;
   return hash;
-}
-
-// Direct unnamed network NBT Compound (0x0A) with no extra 0x01 prefix
-function buildDialogNBT(fields) {
-  const parts = [Buffer.from([0x0A])];
-  for (const [key, val] of Object.entries(fields)) {
-    const kBuf = Buffer.from(key, 'utf8');
-    const vBuf = Buffer.from(val, 'utf8');
-    const kLen = Buffer.alloc(2);
-    kLen.writeUInt16BE(kBuf.length, 0);
-    const vLen = Buffer.alloc(2);
-    vLen.writeUInt16BE(vBuf.length, 0);
-    parts.push(Buffer.from([0x08]), kLen, kBuf, vLen, vBuf);
-  }
-  parts.push(Buffer.from([0x00]));
-  return Buffer.concat(parts);
 }
 
 function pingServer(callback) {
@@ -179,17 +162,6 @@ function createBot() {
             console.log('Resource pack requested. Accepting...');
             socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(3)]), threshold));
             socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(0)]), threshold));
-          } else if (id === 0x12) {
-            const rawStr = body.toString('utf8');
-            const match = rawStr.match(/sparklogin:[a-z0-9_]+submit[a-z0-9_]*/i) || rawStr.match(/sparklogin:[a-z0-9_]+/i);
-            const actionId = match ? match[0] : 'sparklogin:register_submit';
-            console.log('Submitting SparkLogin dialog:', actionId);
-
-            const nbtPayload = actionId.includes('register')
-              ? buildDialogNBT({ password: PASSWORD, confirm_password: PASSWORD })
-              : buildDialogNBT({ password: PASSWORD });
-
-            socket.write(makePacket(0x08, Buffer.concat([writeString(actionId), nbtPayload]), threshold));
           } else if (id === 0x03) {
             console.log('Bot joined the server!');
             socket.write(makePacket(0x03, Buffer.alloc(0), threshold));

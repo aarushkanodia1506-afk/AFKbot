@@ -57,9 +57,9 @@ function offlineUUID(name) {
   return hash;
 }
 
-// Build Optional<Tag> (0x01 present + unnamed network NBT Compound) for SparkLogin dialog inputs
+// ByteBufCodecs.OPTIONAL_NBT starts directly with 0x0A (TAG_Compound, unnamed) — no 0x01 boolean prefix
 function buildDialogNBT(fields) {
-  const parts = [Buffer.from([0x01, 0x0A])]; // 0x01 = Optional Present, 0x0A = TAG_Compound
+  const parts = [Buffer.from([0x0A])]; // TAG_Compound (unnamed network NBT)
   for (const [key, val] of Object.entries(fields)) {
     const kBuf = Buffer.from(key, 'utf8');
     const vBuf = Buffer.from(val, 'utf8');

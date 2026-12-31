@@ -57,9 +57,9 @@ function offlineUUID(name) {
   return hash;
 }
 
-// Build network-format unnamed NBT Compound for SparkLogin dialog inputs
+// Build Optional<Tag> (0x01 present + unnamed network NBT Compound) for SparkLogin dialog inputs
 function buildDialogNBT(fields) {
-  const parts = [Buffer.from([0x0A])]; // TAG_Compound (unnamed in network NBT)
+  const parts = [Buffer.from([0x01, 0x0A])]; // 0x01 = Optional Present, 0x0A = TAG_Compound
   for (const [key, val] of Object.entries(fields)) {
     const kBuf = Buffer.from(key, 'utf8');
     const vBuf = Buffer.from(val, 'utf8');
@@ -180,7 +180,6 @@ function createBot() {
             socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(3)]), threshold));
             socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(0)]), threshold));
           } else if (id === 0x12) {
-            // Detect SparkLogin dialog action ID dynamically (register_submit or login_submit)
             const rawStr = body.toString('utf8');
             const match = rawStr.match(/sparklogin:[a-z0-9_]+submit[a-z0-9_]*/i) || rawStr.match(/sparklogin:[a-z0-9_]+/i);
             const actionId = match ? match[0] : 'sparklogin:register_submit';
@@ -190,7 +189,6 @@ function createBot() {
               ? buildDialogNBT({ password: PASSWORD, confirm_password: PASSWORD })
               : buildDialogNBT({ password: PASSWORD });
 
-            // Send Custom Click Action (0x08 in Configuration state)
             socket.write(makePacket(0x08, Buffer.concat([writeString(actionId), nbtPayload]), threshold));
           } else if (id === 0x03) {
             console.log('Bot joined the server!');

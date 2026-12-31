@@ -5,6 +5,7 @@ const zlib = require('zlib');
 const HOST = 'blazex1506.mcsh.gg';
 const PORT = 25565;
 const USERNAME = 'AFKBot';
+const PASSWORD = 'BotPass123';
 
 function writeVarInt(val) {
   const bytes = [];
@@ -54,6 +55,12 @@ function offlineUUID(name) {
   hash[6] = (hash[6] & 0x0f) | 0x30;
   hash[8] = (hash[8] & 0x3f) | 0x80;
   return hash;
+}
+
+// Send unsigned slash command (0x06 in 26.x Play state: Chat Command)
+function sendCommand(socket, cmd, threshold) {
+  const cleanCmd = cmd.startsWith('/') ? cmd.slice(1) : cmd;
+  socket.write(makePacket(0x06, writeString(cleanCmd), threshold));
 }
 
 function pingServer(callback) {
@@ -167,13 +174,21 @@ function createBot() {
             socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'play';
 
+            // Register and log into AuthMeReloaded automatically
+            setTimeout(() => {
+              sendCommand(socket, `register ${PASSWORD} ${PASSWORD}`, threshold);
+              setTimeout(() => sendCommand(socket, `login ${PASSWORD}`, threshold), 2000);
+            }, 3000);
+
+            // Swing arm (0x3D in 26.x) every 30s to prevent idle kicks
             keepAliveTimer = setInterval(() => {
-              if (state === 'play') socket.write(makePacket(0x3C, writeVarInt(0), threshold));
+              if (state === 'play') socket.write(makePacket(0x3D, writeVarInt(0), threshold));
             }, 30000);
           }
         } else if (state === 'play') {
-          if (id === 0x2B) {
-            socket.write(makePacket(0x1B, body, threshold));
+          // Clientbound Keep Alive (0x2B in 26.x) -> Serverbound Keep Alive (0x1C in 26.x)
+          if (id === 0x2B && body.length === 8) {
+            socket.write(makePacket(0x1C, body, threshold));
           } else if (id === 0x46) {
             const tpId = readVarInt(body, 0);
             if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));

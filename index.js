@@ -62,7 +62,6 @@ function offlineUUID(name) {
 
 function sendCommand(socket, cmd, threshold) {
   const cleanCmd = cmd.startsWith('/') ? cmd.slice(1) : cmd;
-  // 0x07 = CHAT_COMMAND in Protocol 775
   socket.write(makePacket(0x07, writeString(cleanCmd), threshold));
 }
 
@@ -112,6 +111,7 @@ function createBot() {
     let threshold = -1;
     let recvBuf = Buffer.alloc(0);
     let reconnecting = false;
+    let playJoinTime = 0;
 
     const scheduleReconnect = () => {
       if (reconnecting) return;
@@ -184,6 +184,7 @@ function createBot() {
             console.log('Bot joined the server!');
             socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'play';
+            playJoinTime = Date.now();
 
             setTimeout(() => {
               if (!socket.destroyed) {
@@ -195,11 +196,25 @@ function createBot() {
             }, 3000);
           }
         } else if (state === 'play') {
-          // Protocol 775 Clientbound KeepAlive (0x2D..0x34, 8-byte Long) -> Serverbound KeepAlive (0x1C)
-          if (body.length === 8 && id >= 0x2D && id <= 0x34) {
+          // Print non-chunk packets during first 5 seconds so we see exact KeepAlive & Position IDs
+          if (Date.now() - playJoinTime < 5000 && body.length < 200) {
+            console.log(`[PLAY PKT] id=0x${id.toString(16)} len=${body.length}`);
+          }
+
+          // Synchronize Player Position in Protocol 775 is always 61 bytes (VarInt tpId + 6 doubles + 2 floats + int flags)
+          if (body.length >= 60 && body.length <= 65 && id >= 0x40 && id <= 0x48) {
+            const tpId = readVarInt(body, 0);
+            if (tpId && tpId.value >= 0 && tpId.value < 100) {
+              console.log(`Confirming spawn teleport ID ${tpId.value} (from packet 0x${id.toString(16)})`);
+              socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
+            }
+          }
+
+          // Clientbound KeepAlive in Protocol 775 (0x2B or 0x26 or 0x27, 8-byte Long) -> 0x1C
+          if (body.length === 8 && (id === 0x2B || id === 0x26 || id === 0x27 || id === 0x28)) {
             console.log(`KeepAlive received (0x${id.toString(16)}) -> replying 0x1C`);
             socket.write(makePacket(0x1C, body, threshold));
-          } else if ((id === 0x20 || id === 0x21 || id === 0x22) && body.length > 8) {
+          } else if (id === 0x20 && body.length > 8) {
             console.log('Kicked from server:', body.toString('utf8'));
           }
         }

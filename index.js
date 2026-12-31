@@ -5,6 +5,7 @@ const zlib = require('zlib');
 const HOST = 'blazex1506.mcsh.gg';
 const PORT = 25565;
 const USERNAME = 'AFKBot';
+const PASSWORD = 'BotPass123';
 
 function writeVarInt(val) {
   const bytes = [];
@@ -56,6 +57,22 @@ function offlineUUID(name) {
   return hash;
 }
 
+// Build network-format unnamed NBT Compound for SparkLogin dialog inputs
+function buildDialogNBT(fields) {
+  const parts = [Buffer.from([0x0A])]; // TAG_Compound (unnamed in network NBT)
+  for (const [key, val] of Object.entries(fields)) {
+    const kBuf = Buffer.from(key, 'utf8');
+    const vBuf = Buffer.from(val, 'utf8');
+    const kLen = Buffer.alloc(2);
+    kLen.writeUInt16BE(kBuf.length, 0);
+    const vLen = Buffer.alloc(2);
+    vLen.writeUInt16BE(vBuf.length, 0);
+    parts.push(Buffer.from([0x08]), kLen, kBuf, vLen, vBuf); // TAG_String
+  }
+  parts.push(Buffer.from([0x00])); // TAG_End
+  return Buffer.concat(parts);
+}
+
 function pingServer(callback) {
   const s = net.createConnection({ host: HOST, port: PORT });
   let buf = Buffer.alloc(0);
@@ -101,6 +118,7 @@ function createBot() {
     let state = 'login';
     let threshold = -1;
     let recvBuf = Buffer.alloc(0);
+    let keepAliveTimer = null;
 
     socket.on('connect', () => {
       console.log('Connected! Logging in with protocol', detectedProtocol);
@@ -132,10 +150,13 @@ function createBot() {
         const body = packetData.subarray(idRes.size);
 
         if (state === 'login') {
-          if (id === 0x02) {
+          if (id === 0x00) {
+            console.log('Kicked during login:', body.toString('utf8'));
+          } else if (id === 0x02) {
             console.log('Login success! Entering configuration...');
             socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'config';
+
             socket.write(makePacket(0x02, Buffer.concat([writeString('minecraft:brand'), writeString('vanilla')]), threshold));
             const clientInfo = Buffer.concat([
               writeString('en_US'), Buffer.from([0x04]), writeVarInt(0),
@@ -147,22 +168,54 @@ function createBot() {
             if (threshRes) threshold = threshRes.value;
           }
         } else if (state === 'config') {
-          if (id === 0x04) {
-            socket.write(makePacket(0x04, body, threshold));
-          } else if (id === 0x0E) {
-            socket.write(makePacket(0x07, writeVarInt(0), threshold));
-          } else if (id === 0x12) {
-            // Print readable strings inside the SparkLogin dialog packet
-            const readable = body.toString('utf8').replace(/[^\x20-\x7E]+/g, ' | ');
-            console.log('DIALOG CONTENT:', readable);
-          } else if (id === 0x02) {
+          if (id === 0x02) {
             console.log('Kicked during config:', body.toString('utf8'));
+          } else if (id === 0x04) {
+            socket.write(makePacket(0x04, body, threshold)); // Keep Alive
+          } else if (id === 0x0E) {
+            socket.write(makePacket(0x07, writeVarInt(0), threshold)); // Known Packs
+          } else if (id === 0x09) {
+            const uuid = body.subarray(0, 16);
+            console.log('Resource pack requested. Accepting...');
+            socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(3)]), threshold));
+            socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(0)]), threshold));
+          } else if (id === 0x12) {
+            // Detect SparkLogin dialog action ID dynamically (register_submit or login_submit)
+            const rawStr = body.toString('utf8');
+            const match = rawStr.match(/sparklogin:[a-z0-9_]+submit[a-z0-9_]*/i) || rawStr.match(/sparklogin:[a-z0-9_]+/i);
+            const actionId = match ? match[0] : 'sparklogin:register_submit';
+            console.log('Submitting SparkLogin dialog:', actionId);
+
+            const nbtPayload = actionId.includes('register')
+              ? buildDialogNBT({ password: PASSWORD, confirm_password: PASSWORD })
+              : buildDialogNBT({ password: PASSWORD });
+
+            // Send Custom Click Action (0x08 in Configuration state)
+            socket.write(makePacket(0x08, Buffer.concat([writeString(actionId), nbtPayload]), threshold));
+          } else if (id === 0x03) {
+            console.log('Bot joined the server!');
+            socket.write(makePacket(0x03, Buffer.alloc(0), threshold)); // Acknowledge Finish Configuration
+            state = 'play';
+
+            keepAliveTimer = setInterval(() => {
+              if (state === 'play') socket.write(makePacket(0x3C, writeVarInt(0), threshold));
+            }, 30000);
+          }
+        } else if (state === 'play') {
+          if (id === 0x2B) {
+            socket.write(makePacket(0x1B, body, threshold)); // Keep Alive (Play)
+          } else if (id === 0x46) {
+            const tpId = readVarInt(body, 0);
+            if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold)); // Confirm Teleport
+          } else if (id === 0x20) {
+            console.log('Kicked from server:', body.toString('utf8'));
           }
         }
       }
     });
 
     socket.on('close', () => {
+      if (keepAliveTimer) clearInterval(keepAliveTimer);
       console.log('Disconnected. Reconnecting in 10s...');
       setTimeout(createBot, 10000);
     });

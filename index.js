@@ -180,15 +180,15 @@ function createBot() {
               setTimeout(() => sendCommand(socket, `login ${PASSWORD}`, threshold), 2000);
             }, 3000);
 
-            // Swing arm (0x3E in 26.3) every 30s to prevent idle kicks
+            // Swing arm (0x3D in 26.3) every 30s to prevent idle kicks
             keepAliveTimer = setInterval(() => {
-              if (state === 'play') socket.write(makePacket(0x3E, writeVarInt(0), threshold));
+              if (state === 'play') socket.write(makePacket(0x3D, writeVarInt(0), threshold));
             }, 30000);
           }
         } else if (state === 'play') {
-          // Clientbound Keep Alive (0x2B or 0x2C in 26.3, always 8 bytes) -> Serverbound Keep Alive (0x1D)
+          // Clientbound Keep Alive (0x2B or 0x2C, 8 bytes) -> Serverbound Keep Alive (0x1C in 26.3)
           if ((id === 0x2B || id === 0x2C) && body.length === 8) {
-            socket.write(makePacket(0x1D, body, threshold));
+            socket.write(makePacket(0x1C, body, threshold));
           } else if (id === 0x46 || id === 0x47) {
             const tpId = readVarInt(body, 0);
             if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));

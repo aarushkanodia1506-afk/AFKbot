@@ -2,10 +2,14 @@ const net = require('net');
 const crypto = require('crypto');
 const zlib = require('zlib');
 
-const HOST = 'blazex1506.mcsh.gg';
+// ================= CONFIGURATION =================
+const HOST = 'YOUR_SERVER_IP';
 const PORT = 25565;
 const USERNAME = 'AFKBot';
-const PASSWORD = 'BotPass123';
+const PASSWORD = 'YOUR_BOT_PASSWORD';
+const PROTOCOL_VERSION = 774; // Forces 1.21.11 so ViaBackwards translates packets
+const RECONNECT_DELAY = 10000;
+// =================================================
 
 function writeVarInt(val) {
   const bytes = [];
@@ -59,6 +63,7 @@ function offlineUUID(name) {
 
 function sendCommand(socket, cmd, threshold) {
   const cleanCmd = cmd.startsWith('/') ? cmd.slice(1) : cmd;
+  // Serverbound Chat Command (0x07 in Protocol 774)
   socket.write(makePacket(0x07, writeString(cleanCmd), threshold));
 }
 
@@ -70,7 +75,7 @@ function pingServer(callback) {
   s.on('connect', () => {
     const portBuf = Buffer.alloc(2);
     portBuf.writeUInt16BE(PORT, 0);
-    s.write(makePacket(0x00, Buffer.concat([writeVarInt(775), writeString(HOST), portBuf, writeVarInt(1)]), -1));
+    s.write(makePacket(0x00, Buffer.concat([writeVarInt(PROTOCOL_VERSION), writeString(HOST), portBuf, writeVarInt(1)]), -1));
     s.write(makePacket(0x00, Buffer.alloc(0), -1));
   });
 
@@ -86,33 +91,48 @@ function pingServer(callback) {
       s.destroy();
       try {
         const info = JSON.parse(jsonStr);
-        console.log('Server Ping Info -> Version:', info.version.name, '| Protocol:', info.version.protocol);
-        callback(info.version.protocol);
+        console.log('Server Ping Info -> Version:', info.version.name, '| Server Protocol:', info.version.protocol);
+        callback(true);
       } catch (e) {
-        callback(775);
+        callback(true);
       }
     }
   });
 
-  s.on('timeout', () => { console.log('Ping timed out'); s.destroy(); callback(null); });
-  s.on('error', (err) => { console.log('Ping error:', err.message); callback(null); });
+  s.on('timeout', () => { console.log('Ping timed out'); s.destroy(); callback(false); });
+  s.on('error', (err) => { console.log('Ping error:', err.message); callback(false); });
   s.on('close', () => {});
 }
 
 function createBot() {
-  pingServer((detectedProtocol) => {
-    if (!detectedProtocol) return setTimeout(createBot, 10000);
+  pingServer((online) => {
+    if (!online) return setTimeout(createBot, RECONNECT_DELAY);
 
     const socket = net.createConnection({ host: HOST, port: PORT });
     let state = 'login';
     let threshold = -1;
     let recvBuf = Buffer.alloc(0);
+    let reconnecting = false;
+
+    const scheduleReconnect = () => {
+      if (reconnecting) return;
+      reconnecting = true;
+      socket.destroy();
+      console.log(`Disconnected. Reconnecting in ${RECONNECT_DELAY / 1000}s...`);
+      setTimeout(createBot, RECONNECT_DELAY);
+    };
+
+    socket.setTimeout(35000);
+    socket.on('timeout', () => {
+      console.log('Socket read timeout.');
+      scheduleReconnect();
+    });
 
     socket.on('connect', () => {
-      console.log('Connected! Logging in with protocol', detectedProtocol);
+      console.log('Connected! Logging in with forced protocol', PROTOCOL_VERSION);
       const portBuf = Buffer.alloc(2);
       portBuf.writeUInt16BE(PORT, 0);
-      socket.write(makePacket(0x00, Buffer.concat([writeVarInt(detectedProtocol), writeString(HOST), portBuf, writeVarInt(2)]), -1));
+      socket.write(makePacket(0x00, Buffer.concat([writeVarInt(PROTOCOL_VERSION), writeString(HOST), portBuf, writeVarInt(2)]), -1));
       socket.write(makePacket(0x00, Buffer.concat([writeString(USERNAME), offlineUUID(USERNAME)]), -1));
     });
 
@@ -159,45 +179,54 @@ function createBot() {
           if (id === 0x02) {
             console.log('Kicked during config:', body.toString('utf8'));
           } else if (id === 0x04) {
+            // Config Keep Alive
             socket.write(makePacket(0x04, body, threshold));
           } else if (id === 0x0E) {
+            // Select Known Packs
             socket.write(makePacket(0x07, writeVarInt(0), threshold));
           } else if (id === 0x09) {
+            // Resource Pack Push
             const uuid = body.subarray(0, 16);
             console.log('Resource pack requested. Accepting...');
             socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(3)]), threshold));
             socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(0)]), threshold));
           } else if (id === 0x03) {
+            // Finish Configuration -> Play State
             console.log('Bot joined the server!');
             socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'play';
 
-            // Register and log into SimpleLogin automatically
+            // Authenticate with your server's login plugin
             setTimeout(() => {
-              sendCommand(socket, `register ${PASSWORD} ${PASSWORD}`, threshold);
-              setTimeout(() => sendCommand(socket, `login ${PASSWORD}`, threshold), 2000);
+              if (!socket.destroyed) {
+                sendCommand(socket, `register ${PASSWORD} ${PASSWORD}`, threshold);
+                setTimeout(() => {
+                  if (!socket.destroyed) sendCommand(socket, `login ${PASSWORD}`, threshold);
+                }, 2000);
+              }
             }, 3000);
           }
         } else if (state === 'play') {
-          // Echo any 8-byte Keep Alive packet (0x20..0x35) back on 0x1C
-          if (id >= 0x20 && id <= 0x35 && body.length === 8) {
+          // Clientbound Keep Alive (0x2B in Protocol 774, 8 bytes) -> Respond with 0x1C
+          if (id === 0x2B && body.length === 8) {
             socket.write(makePacket(0x1C, body, threshold));
-          } else if (id >= 0x44 && id <= 0x4A) {
+          } else if (id === 0x46) {
+            // Synchronize Player Position -> Confirm Teleportation (0x00)
             const tpId = readVarInt(body, 0);
             if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
-          } else if (id === 0x20 && body.length > 8) {
+          } else if (id === 0x20) {
+            // Play Disconnect
             console.log('Kicked from server:', body.toString('utf8'));
           }
         }
       }
     });
 
-    socket.on('close', () => {
-      console.log('Disconnected. Reconnecting in 10s...');
-      setTimeout(createBot, 10000);
+    socket.on('close', scheduleReconnect);
+    socket.on('error', (err) => {
+      console.log('Error:', err.message);
+      scheduleReconnect();
     });
-
-    socket.on('error', (err) => console.log('Error:', err.message));
   });
 }
 

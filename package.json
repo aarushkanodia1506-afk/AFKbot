@@ -1,8 +1,8 @@
 {
-  "name": "mc-24-7-afk-bot",
-  "version": "1.0.0",
+  "name": "blazex-afk-bot",
+  "version": "2.0.0",
   "main": "index.js",
   "dependencies": {
-    "mineflayer": "^4.25.0"
+    "mineflayer": "latest"
   }
 }

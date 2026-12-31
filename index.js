@@ -194,12 +194,11 @@ function createBot() {
             }, 3000);
           }
         } else if (state === 'play') {
-          // Protocol 775 Clientbound KEEP_ALIVE (0x2B / 0x2C, 8-byte Long) -> Serverbound KEEP_ALIVE (0x1B)
-          if (body.length === 8 && (id === 0x2B || id === 0x2C || id === 0x2A)) {
-            console.log(`KeepAlive received (0x${id.toString(16)}) -> replying 0x1B`);
-            socket.write(makePacket(0x1B, body, threshold));
+          // Protocol 775 KeepAlive: Clientbound 0x2C -> Serverbound 0x1C
+          if (id === 0x2C && body.length === 8) {
+            console.log('KeepAlive received (0x2c) -> replying 0x1C');
+            socket.write(makePacket(0x1C, body, threshold));
           } else if (id >= 0x40 && id <= 0x4E && body.length >= 26) {
-            // Confirm Teleportation (0x00)
             const tpId = readVarInt(body, 0);
             if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
           } else if (id === 0x20 && body.length > 8) {

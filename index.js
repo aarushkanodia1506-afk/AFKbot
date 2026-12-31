@@ -108,7 +108,6 @@ function createBot() {
     let state = 'login';
     let threshold = -1;
     let recvBuf = Buffer.alloc(0);
-    let keepAliveTimer = null;
 
     socket.on('connect', () => {
       console.log('Connected! Logging in with protocol', detectedProtocol);
@@ -179,14 +178,9 @@ function createBot() {
               sendCommand(socket, `register ${PASSWORD} ${PASSWORD}`, threshold);
               setTimeout(() => sendCommand(socket, `login ${PASSWORD}`, threshold), 2000);
             }, 3000);
-
-            // Swing arm (0x3D in 26.3) every 30s to prevent idle kicks
-            keepAliveTimer = setInterval(() => {
-              if (state === 'play') socket.write(makePacket(0x3D, writeVarInt(0), threshold));
-            }, 30000);
           }
         } else if (state === 'play') {
-          // Clientbound Keep Alive (0x2B or 0x2C, 8 bytes) -> Serverbound Keep Alive (0x1C in 26.3)
+          // Clientbound Keep Alive (0x2B or 0x2C, 8 bytes) -> Serverbound Keep Alive (0x1C)
           if ((id === 0x2B || id === 0x2C) && body.length === 8) {
             socket.write(makePacket(0x1C, body, threshold));
           } else if (id === 0x46 || id === 0x47) {
@@ -200,7 +194,6 @@ function createBot() {
     });
 
     socket.on('close', () => {
-      if (keepAliveTimer) clearInterval(keepAliveTimer);
       console.log('Disconnected. Reconnecting in 10s...');
       setTimeout(createBot, 10000);
     });

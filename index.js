@@ -56,19 +56,6 @@ function offlineUUID(name) {
   return hash;
 }
 
-function sendChat(socket, msg, threshold) {
-  const timestamp = BigInt(Date.now());
-  const salt = BigInt(0);
-  const sigFlag = Buffer.from([0x00]);
-  const msgCount = writeVarInt(0);
-  const ack = Buffer.alloc(3);
-  const checksum = Buffer.from([0x00]);
-  const buf = Buffer.alloc(16);
-  buf.writeBigInt64BE(timestamp, 0);
-  buf.writeBigInt64BE(salt, 8);
-  socket.write(makePacket(0x08, Buffer.concat([writeString(msg), buf, sigFlag, msgCount, ack, checksum]), threshold));
-}
-
 function pingServer(callback) {
   const s = net.createConnection({ host: HOST, port: PORT });
   let buf = Buffer.alloc(0);
@@ -101,23 +88,19 @@ function pingServer(callback) {
     }
   });
 
-  s.on('timeout', () => { console.log('Ping timed out (server offline or wrong port)'); s.destroy(); callback(null); });
+  s.on('timeout', () => { console.log('Ping timed out'); s.destroy(); callback(null); });
   s.on('error', (err) => { console.log('Ping error:', err.message); callback(null); });
   s.on('close', () => {});
 }
 
 function createBot() {
   pingServer((detectedProtocol) => {
-    if (!detectedProtocol) {
-      console.log('Retrying in 10s...');
-      return setTimeout(createBot, 10000);
-    }
+    if (!detectedProtocol) return setTimeout(createBot, 10000);
 
     const socket = net.createConnection({ host: HOST, port: PORT });
     let state = 'login';
     let threshold = -1;
     let recvBuf = Buffer.alloc(0);
-    let keepAliveTimer = null;
 
     socket.on('connect', () => {
       console.log('Connected! Logging in with protocol', detectedProtocol);
@@ -149,76 +132,37 @@ function createBot() {
         const body = packetData.subarray(idRes.size);
 
         if (state === 'login') {
-          if (id === 0x00) {
-            console.log('Kicked during login:', body.toString('utf8'));
-          } else if (id === 0x02) {
+          if (id === 0x02) {
             console.log('Login success! Entering configuration...');
             socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'config';
-
             socket.write(makePacket(0x02, Buffer.concat([writeString('minecraft:brand'), writeString('vanilla')]), threshold));
             const clientInfo = Buffer.concat([
-              writeString('en_US'),
-              Buffer.from([0x04]),
-              writeVarInt(0),
-              Buffer.from([0x01]),
-              Buffer.from([0x7F]),
-              writeVarInt(1),
-              Buffer.from([0x00, 0x01, 0x00])
+              writeString('en_US'), Buffer.from([0x04]), writeVarInt(0),
+              Buffer.from([0x01]), Buffer.from([0x7F]), writeVarInt(1), Buffer.from([0x00, 0x01, 0x00])
             ]);
             socket.write(makePacket(0x00, clientInfo, threshold));
           } else if (id === 0x03) {
             const threshRes = readVarInt(body, 0);
-            if (threshRes) {
-              threshold = threshRes.value;
-              console.log('Compression enabled with threshold:', threshold);
-            }
+            if (threshRes) threshold = threshRes.value;
           }
         } else if (state === 'config') {
-          if (id === 0x02) {
-            console.log('Kicked during config:', body.toString('utf8'));
-          } else if (id === 0x04) {
-            socket.write(makePacket(0x04, body, threshold)); // Keep Alive
-          } else if (id === 0x09) {
-            const uuid = body.subarray(0, 16);
-            console.log('Resource pack requested. Accepting...');
-            socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(3)]), threshold));
-            socket.write(makePacket(0x06, Buffer.concat([uuid, writeVarInt(0)]), threshold));
-          } else if (id === 0x12) {
-            console.log('Accepting Code of Conduct...');
-            socket.write(makePacket(0x09, Buffer.alloc(0), threshold)); // Accept Code of Conduct
-          } else if (id === 0x03) {
-            console.log('Bot joined the server!');
-            socket.write(makePacket(0x03, Buffer.alloc(0), threshold)); // Acknowledge Finish Configuration
-            state = 'play';
-
-            setTimeout(() => {
-              sendChat(socket, '/register BotPass123 BotPass123', threshold);
-              setTimeout(() => sendChat(socket, '/login BotPass123', threshold), 2500);
-            }, 3000);
-
-            keepAliveTimer = setInterval(() => {
-              if (state === 'play') socket.write(makePacket(0x3C, writeVarInt(0), threshold));
-            }, 30000);
+          if (id === 0x04) {
+            socket.write(makePacket(0x04, body, threshold));
           } else if (id === 0x0E) {
-            console.log('Replying to Known Packs...');
             socket.write(makePacket(0x07, writeVarInt(0), threshold));
-          }
-        } else if (state === 'play') {
-          if (id === 0x2B) {
-            socket.write(makePacket(0x1B, body, threshold));
-          } else if (id === 0x46) {
-            const tpId = readVarInt(body, 0);
-            if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
-          } else if (id === 0x20) {
-            console.log('Kicked from server:', body.toString('utf8'));
+          } else if (id === 0x12) {
+            // Print readable strings inside the SparkLogin dialog packet
+            const readable = body.toString('utf8').replace(/[^\x20-\x7E]+/g, ' | ');
+            console.log('DIALOG CONTENT:', readable);
+          } else if (id === 0x02) {
+            console.log('Kicked during config:', body.toString('utf8'));
           }
         }
       }
     });
 
     socket.on('close', () => {
-      if (keepAliveTimer) clearInterval(keepAliveTimer);
       console.log('Disconnected. Reconnecting in 10s...');
       setTimeout(createBot, 10000);
     });

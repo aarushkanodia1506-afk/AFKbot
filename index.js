@@ -57,10 +57,10 @@ function offlineUUID(name) {
   return hash;
 }
 
-// Send unsigned slash command (0x06 in 26.x Play state: Chat Command)
+// 0x07 = Serverbound Chat Command in Protocol 775 (Minecraft 26.3)
 function sendCommand(socket, cmd, threshold) {
   const cleanCmd = cmd.startsWith('/') ? cmd.slice(1) : cmd;
-  socket.write(makePacket(0x06, writeString(cleanCmd), threshold));
+  socket.write(makePacket(0x07, writeString(cleanCmd), threshold));
 }
 
 function pingServer(callback) {
@@ -174,21 +174,21 @@ function createBot() {
             socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'play';
 
-            // Register and log into AuthMeReloaded automatically
+            // Register and log into SimpleLogin automatically
             setTimeout(() => {
               sendCommand(socket, `register ${PASSWORD} ${PASSWORD}`, threshold);
               setTimeout(() => sendCommand(socket, `login ${PASSWORD}`, threshold), 2000);
             }, 3000);
 
-            // Swing arm (0x3D in 26.x) every 30s to prevent idle kicks
+            // Swing arm (0x3E in 26.3) every 30s to prevent idle kicks
             keepAliveTimer = setInterval(() => {
-              if (state === 'play') socket.write(makePacket(0x3D, writeVarInt(0), threshold));
+              if (state === 'play') socket.write(makePacket(0x3E, writeVarInt(0), threshold));
             }, 30000);
           }
         } else if (state === 'play') {
-          // Clientbound Keep Alive (0x2B in 26.x) -> Serverbound Keep Alive (0x1C in 26.x)
+          // Clientbound Keep Alive (0x2B in 26.3) -> Serverbound Keep Alive (0x1D in 26.3)
           if (id === 0x2B && body.length === 8) {
-            socket.write(makePacket(0x1C, body, threshold));
+            socket.write(makePacket(0x1D, body, threshold));
           } else if (id === 0x46) {
             const tpId = readVarInt(body, 0);
             if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));

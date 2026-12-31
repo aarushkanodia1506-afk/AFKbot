@@ -57,9 +57,9 @@ function offlineUUID(name) {
   return hash;
 }
 
-// ByteBufCodecs.OPTIONAL_NBT starts directly with 0x0A (TAG_Compound, unnamed) — no 0x01 boolean prefix
+// Direct unnamed network NBT Compound (0x0A) with no extra 0x01 prefix
 function buildDialogNBT(fields) {
-  const parts = [Buffer.from([0x0A])]; // TAG_Compound (unnamed network NBT)
+  const parts = [Buffer.from([0x0A])];
   for (const [key, val] of Object.entries(fields)) {
     const kBuf = Buffer.from(key, 'utf8');
     const vBuf = Buffer.from(val, 'utf8');
@@ -67,9 +67,9 @@ function buildDialogNBT(fields) {
     kLen.writeUInt16BE(kBuf.length, 0);
     const vLen = Buffer.alloc(2);
     vLen.writeUInt16BE(vBuf.length, 0);
-    parts.push(Buffer.from([0x08]), kLen, kBuf, vLen, vBuf); // TAG_String
+    parts.push(Buffer.from([0x08]), kLen, kBuf, vLen, vBuf);
   }
-  parts.push(Buffer.from([0x00])); // TAG_End
+  parts.push(Buffer.from([0x00]));
   return Buffer.concat(parts);
 }
 
@@ -171,9 +171,9 @@ function createBot() {
           if (id === 0x02) {
             console.log('Kicked during config:', body.toString('utf8'));
           } else if (id === 0x04) {
-            socket.write(makePacket(0x04, body, threshold)); // Keep Alive
+            socket.write(makePacket(0x04, body, threshold));
           } else if (id === 0x0E) {
-            socket.write(makePacket(0x07, writeVarInt(0), threshold)); // Known Packs
+            socket.write(makePacket(0x07, writeVarInt(0), threshold));
           } else if (id === 0x09) {
             const uuid = body.subarray(0, 16);
             console.log('Resource pack requested. Accepting...');
@@ -192,7 +192,7 @@ function createBot() {
             socket.write(makePacket(0x08, Buffer.concat([writeString(actionId), nbtPayload]), threshold));
           } else if (id === 0x03) {
             console.log('Bot joined the server!');
-            socket.write(makePacket(0x03, Buffer.alloc(0), threshold)); // Acknowledge Finish Configuration
+            socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'play';
 
             keepAliveTimer = setInterval(() => {
@@ -201,10 +201,10 @@ function createBot() {
           }
         } else if (state === 'play') {
           if (id === 0x2B) {
-            socket.write(makePacket(0x1B, body, threshold)); // Keep Alive (Play)
+            socket.write(makePacket(0x1B, body, threshold));
           } else if (id === 0x46) {
             const tpId = readVarInt(body, 0);
-            if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold)); // Confirm Teleport
+            if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
           } else if (id === 0x20) {
             console.log('Kicked from server:', body.toString('utf8'));
           }

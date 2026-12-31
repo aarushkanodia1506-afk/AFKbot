@@ -7,7 +7,6 @@ const HOST = 'blazex1506.mcsh.gg';
 const PORT = 25565;
 const USERNAME = 'AFKBot';
 const PASSWORD = 'BotPass123';
-const PROTOCOL_VERSION = 774; // Forces 1.21.11 so ViaBackwards handles packet translation
 const RECONNECT_DELAY = 10000;
 // =================================================
 
@@ -63,7 +62,8 @@ function offlineUUID(name) {
 
 function sendCommand(socket, cmd, threshold) {
   const cleanCmd = cmd.startsWith('/') ? cmd.slice(1) : cmd;
-  socket.write(makePacket(0x07, writeString(cleanCmd), threshold));
+  // Serverbound Chat Command in Protocol 775 (0x08)
+  socket.write(makePacket(0x08, writeString(cleanCmd), threshold));
 }
 
 function pingServer(callback) {
@@ -74,7 +74,7 @@ function pingServer(callback) {
   s.on('connect', () => {
     const portBuf = Buffer.alloc(2);
     portBuf.writeUInt16BE(PORT, 0);
-    s.write(makePacket(0x00, Buffer.concat([writeVarInt(PROTOCOL_VERSION), writeString(HOST), portBuf, writeVarInt(1)]), -1));
+    s.write(makePacket(0x00, Buffer.concat([writeVarInt(775), writeString(HOST), portBuf, writeVarInt(1)]), -1));
     s.write(makePacket(0x00, Buffer.alloc(0), -1));
   });
 
@@ -90,48 +90,45 @@ function pingServer(callback) {
       s.destroy();
       try {
         const info = JSON.parse(jsonStr);
-        console.log('Server Ping Info -> Version:', info.version.name, '| Server Protocol:', info.version.protocol);
-        callback(true);
+        console.log('Server Ping Info -> Version:', info.version.name, '| Protocol:', info.version.protocol);
+        callback(info.version.protocol);
       } catch (e) {
-        callback(true);
+        callback(775);
       }
     }
   });
 
-  s.on('timeout', () => { console.log('Ping timed out'); s.destroy(); callback(false); });
-  s.on('error', (err) => { console.log('Ping error:', err.message); callback(false); });
+  s.on('timeout', () => { console.log('Ping timed out'); s.destroy(); callback(null); });
+  s.on('error', (err) => { console.log('Ping error:', err.message); callback(null); });
   s.on('close', () => {});
 }
 
 function createBot() {
-  pingServer((online) => {
-    if (!online) return setTimeout(createBot, RECONNECT_DELAY);
+  pingServer((detectedProtocol) => {
+    if (!detectedProtocol) return setTimeout(createBot, RECONNECT_DELAY);
 
     const socket = net.createConnection({ host: HOST, port: PORT });
     let state = 'login';
     let threshold = -1;
     let recvBuf = Buffer.alloc(0);
     let reconnecting = false;
+    let posX = 0, posY = 64, posZ = 0;
+    let antiAfkTimer = null;
 
     const scheduleReconnect = () => {
       if (reconnecting) return;
       reconnecting = true;
+      clearInterval(antiAfkTimer);
       socket.destroy();
       console.log(`Disconnected. Reconnecting in ${RECONNECT_DELAY / 1000}s...`);
       setTimeout(createBot, RECONNECT_DELAY);
     };
 
-    socket.setTimeout(35000);
-    socket.on('timeout', () => {
-      console.log('Socket read timeout.');
-      scheduleReconnect();
-    });
-
     socket.on('connect', () => {
-      console.log('Connected! Logging in with forced protocol', PROTOCOL_VERSION);
+      console.log('Connected! Logging in with protocol', detectedProtocol);
       const portBuf = Buffer.alloc(2);
       portBuf.writeUInt16BE(PORT, 0);
-      socket.write(makePacket(0x00, Buffer.concat([writeVarInt(PROTOCOL_VERSION), writeString(HOST), portBuf, writeVarInt(2)]), -1));
+      socket.write(makePacket(0x00, Buffer.concat([writeVarInt(detectedProtocol), writeString(HOST), portBuf, writeVarInt(2)]), -1));
       socket.write(makePacket(0x00, Buffer.concat([writeString(USERNAME), offlineUUID(USERNAME)]), -1));
     });
 
@@ -191,6 +188,9 @@ function createBot() {
             socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'play';
 
+            // Send Client Tick End (0x0D) & initial position tick so Paper keeps the connection alive
+            socket.write(makePacket(0x0D, Buffer.alloc(0), threshold));
+
             setTimeout(() => {
               if (!socket.destroyed) {
                 sendCommand(socket, `register ${PASSWORD} ${PASSWORD}`, threshold);
@@ -199,14 +199,45 @@ function createBot() {
                 }, 2000);
               }
             }, 3000);
+
+            // Subtle periodic tick / position heartbeat every 20s to prevent AFK or read timeouts
+            clearInterval(antiAfkTimer);
+            antiAfkTimer = setInterval(() => {
+              if (socket.destroyed || state !== 'play') return;
+              const posBuf = Buffer.alloc(25);
+              posBuf.writeDoubleBE(posX, 0);
+              posBuf.writeDoubleBE(posY, 8);
+              posBuf.writeDoubleBE(posZ, 16);
+              posBuf.writeUInt8(0x01, 24); // onGround = true
+              // Set Player Position (0x1E in Protocol 775)
+              socket.write(makePacket(0x1E, posBuf, threshold));
+            }, 20000);
           }
         } else if (state === 'play') {
-          if (id === 0x2B && body.length === 8) {
+          // Clientbound Keep Alive (8-byte Long payload) -> Serverbound Keep Alive (0x1C in Protocol 775)
+          if (body.length === 8 && id >= 0x20 && id <= 0x38) {
             socket.write(makePacket(0x1C, body, threshold));
-          } else if (id === 0x46) {
+          } else if (id >= 0x42 && id <= 0x4E && body.length >= 26) {
+            // Synchronize Player Position -> Confirm Teleportation (0x00) + Set Player Position & Rotation (0x1F)
             const tpId = readVarInt(body, 0);
-            if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
-          } else if (id === 0x20) {
+            if (tpId) {
+              const offset = tpId.size;
+              if (body.length >= offset + 24) {
+                posX = body.readDoubleBE(offset);
+                posY = body.readDoubleBE(offset + 8);
+                posZ = body.readDoubleBE(offset + 16);
+              }
+              socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
+              const ackPos = Buffer.alloc(33);
+              ackPos.writeDoubleBE(posX, 0);
+              ackPos.writeDoubleBE(posY, 8);
+              ackPos.writeDoubleBE(posZ, 16);
+              ackPos.writeFloatBE(0, 24); // yaw
+              ackPos.writeFloatBE(0, 28); // pitch
+              ackPos.writeUInt8(0x01, 32); // onGround = true
+              socket.write(makePacket(0x1F, ackPos, threshold));
+            }
+          } else if ((id === 0x20 || id === 0x21 || id === 0x22) && body.length > 8) {
             console.log('Kicked from server:', body.toString('utf8'));
           }
         }

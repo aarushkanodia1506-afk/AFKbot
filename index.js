@@ -111,6 +111,7 @@ function createBot() {
     let threshold = -1;
     let recvBuf = Buffer.alloc(0);
     let reconnecting = false;
+    const seen8ByteIds = new Set();
 
     const scheduleReconnect = () => {
       if (reconnecting) return;
@@ -194,9 +195,12 @@ function createBot() {
             }, 3000);
           }
         } else if (state === 'play') {
-          // Protocol 775 KeepAlive: Clientbound 0x2C -> Serverbound 0x1C
-          if (id === 0x2C && body.length === 8) {
-            console.log('KeepAlive received (0x2c) -> replying 0x1C');
+          // Protocol 775: 0x2C was a frequent 8-byte non-KeepAlive packet; real KeepAlive is 0x2B (or 0x2A / 0x2D)
+          if (body.length === 8 && id !== 0x2C) {
+            if (!seen8ByteIds.has(id)) {
+              seen8ByteIds.add(id);
+              console.log(`KeepAlive candidate (0x${id.toString(16)}) -> replying 0x1C`);
+            }
             socket.write(makePacket(0x1C, body, threshold));
           } else if (id >= 0x40 && id <= 0x4E && body.length >= 26) {
             const tpId = readVarInt(body, 0);

@@ -62,7 +62,6 @@ function offlineUUID(name) {
 
 function sendCommand(socket, cmd, threshold) {
   const cleanCmd = cmd.startsWith('/') ? cmd.slice(1) : cmd;
-  // 0x07 = CHAT_COMMAND (unsigned) in Protocol 775
   socket.write(makePacket(0x07, writeString(cleanCmd), threshold));
 }
 
@@ -112,12 +111,10 @@ function createBot() {
     let threshold = -1;
     let recvBuf = Buffer.alloc(0);
     let reconnecting = false;
-    let antiAfkTimer = null;
 
     const scheduleReconnect = () => {
       if (reconnecting) return;
       reconnecting = true;
-      clearInterval(antiAfkTimer);
       socket.destroy();
       console.log(`Disconnected. Reconnecting in ${RECONNECT_DELAY / 1000}s...`);
       setTimeout(createBot, RECONNECT_DELAY);
@@ -187,9 +184,6 @@ function createBot() {
             socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
             state = 'play';
 
-            // 0x2C = PLAYER_LOADED in Protocol 775 (tells Paper the client finished loading into Play)
-            socket.write(makePacket(0x2C, Buffer.alloc(0), threshold));
-
             setTimeout(() => {
               if (!socket.destroyed) {
                 sendCommand(socket, `register ${PASSWORD} ${PASSWORD}`, threshold);
@@ -198,25 +192,16 @@ function createBot() {
                 }, 2000);
               }
             }, 3000);
-
-            // 0x3F = SWING (main hand = 0) every 25s as safe anti-AFK heartbeat
-            clearInterval(antiAfkTimer);
-            antiAfkTimer = setInterval(() => {
-              if (!socket.destroyed && state === 'play') {
-                socket.write(makePacket(0x3F, writeVarInt(0), threshold));
-              }
-            }, 25000);
           }
         } else if (state === 'play') {
-          // 8-byte Long Keep Alive -> 0x1C (KEEP_ALIVE in Protocol 775)
-          if (body.length === 8 && id >= 0x20 && id <= 0x38) {
-            socket.write(makePacket(0x1C, body, threshold));
-          } else if (id >= 0x42 && id <= 0x4E && body.length >= 26) {
-            // Confirm Teleportation (0x00 ACCEPT_TELEPORTATION)
+          // Protocol 775 Clientbound KEEP_ALIVE (0x2B / 0x2C, 8-byte Long) -> Serverbound KEEP_ALIVE (0x1B)
+          if (body.length === 8 && (id === 0x2B || id === 0x2C || id === 0x2A)) {
+            console.log(`KeepAlive received (0x${id.toString(16)}) -> replying 0x1B`);
+            socket.write(makePacket(0x1B, body, threshold));
+          } else if (id >= 0x40 && id <= 0x4E && body.length >= 26) {
+            // Confirm Teleportation (0x00)
             const tpId = readVarInt(body, 0);
-            if (tpId) {
-              socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
-            }
+            if (tpId) socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
           } else if (id === 0x20 && body.length > 8) {
             console.log('Kicked from server:', body.toString('utf8'));
           }

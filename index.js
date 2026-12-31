@@ -8,16 +8,20 @@ const CONFIG = {
   port: 25565,
   username: 'AFKBot',
   password: 'BotPass123',
-  // Set to null to auto-detect from server ping, or force e.g. 765 (1.20.4), 767 (1.21.1), 769 (1.21.4)
-  forceProtocolVersion: null,
+
+  // Protocol fallback order: tries 765 (1.20.4), then 767 (1.21.1), then 769 (1.21.4)
+  // if the server drops right after join (bypasses buggy ViaBackwards translations!)
+  protocolCandidates: [765, 767, 769],
+
   baseReconnectDelayMs: 5000,
   maxReconnectDelayMs: 60000,
   antiAfkIntervalMs: 12000,
-  debugPackets: true, // Logs first 20 Play packets so we see exact disconnect trigger
+  debugPackets: true,
 };
 // =================================================
 
 let reconnectAttempts = 0;
+let candidateIndex = 0;
 
 process.on('uncaughtException', (err) => {
   console.error('[FATAL-GUARD] Uncaught Exception:', err.stack || err.message);
@@ -57,11 +61,10 @@ function writeString(str) {
   return Buffer.concat([writeVarInt(b.length), b]);
 }
 
-function readString(buf, offset = 0) {
-  const lenRes = readVarInt(buf, offset);
-  if (!lenRes || buf.length < offset + lenRes.size + lenRes.value) return null;
-  const str = buf.subarray(offset + lenRes.size, offset + lenRes.size + lenRes.value).toString('utf8');
-  return { value: str, size: lenRes.size + lenRes.value };
+function writeFloat(val) {
+  const b = Buffer.alloc(4);
+  b.writeFloatBE(val, 0);
+  return b;
 }
 
 function makePacket(id, data = Buffer.alloc(0), threshold = -1) {
@@ -86,79 +89,39 @@ function offlineUUID(name) {
   return hash;
 }
 
-// ---------------- Auto-Detect Server Protocol via Status Ping ----------------
-function queryServerStatus(host, port) {
-  return new Promise((resolve) => {
-    const sock = net.createConnection({ host, port, timeout: 8000 });
-    let buf = Buffer.alloc(0);
-    let done = false;
-
-    const finish = (res) => {
-      if (done) return;
-      done = true;
-      sock.destroy();
-      resolve(res);
-    };
-
-    sock.on('connect', () => {
-      const portBuf = Buffer.alloc(2);
-      portBuf.writeUInt16BE(port, 0);
-      // Handshake (0x00) -> Next state: 1 (Status)
-      sock.write(
-        makePacket(
-          0x00,
-          Buffer.concat([writeVarInt(765), writeString(host), portBuf, writeVarInt(1)]),
-          -1
-        )
-      );
-      // Status Request (0x00)
-      sock.write(makePacket(0x00, Buffer.alloc(0), -1));
-    });
-
-    sock.on('data', (chunk) => {
-      buf = Buffer.concat([buf, chunk]);
-      const lenRes = readVarInt(buf, 0);
-      if (!lenRes || buf.length < lenRes.size + lenRes.value) return;
-
-      const pkt = buf.subarray(lenRes.size, lenRes.size + lenRes.value);
-      const idRes = readVarInt(pkt, 0);
-      if (!idRes || idRes.value !== 0x00) return;
-
-      const jsonRes = readString(pkt, idRes.size);
-      if (!jsonRes) return;
-
-      try {
-        const parsed = JSON.parse(jsonRes.value);
-        finish({
-          online: true,
-          versionName: parsed.version?.name || 'unknown',
-          protocol: parsed.version?.protocol || 765,
-          playersOnline: parsed.players?.online ?? 0,
-        });
-      } catch (e) {
-        finish({ online: false, reason: 'Invalid status JSON' });
-      }
-    });
-
-    sock.on('timeout', () => finish({ online: false, reason: 'Status ping timed out' }));
-    sock.on('error', (err) => finish({ online: false, reason: err.message }));
-  });
-}
-
-// ---------------- Protocol Packet Mappings by Version ----------------
+// ---------------- Protocol Packet Mappings ----------------
 function getPacketMap(protocol) {
-  // 1.21.4 (769), 1.21.2-1.21.3 (768)
-  if (protocol >= 768) {
+  // 1.21.4 (769)
+  if (protocol >= 769) {
     return {
+      name: '1.21.4 (769)',
+      cfgClientInfo: 0x00,
+      cfgPluginMsg: 0x02,
+      cfgAckFinish: 0x03,
+      cfgKeepAlive: 0x04,
+      cfgPong: 0x05,
+      cfgResPack: 0x06,
+      cfgKnownPacks: 0x07,
+      cbCfgCookie: 0x00,
+      cbCfgPluginMsg: 0x01,
+      cbCfgDisconnect: 0x02,
+      cbCfgFinish: 0x03,
+      cbCfgKeepAlive: 0x04,
+      cbCfgPing: 0x05,
+      cbCfgResPack: 0x09,
+      cbCfgKnownPacks: 0x0e,
+      sbConfirmTp: 0x00,
       sbChatCommand: 0x05,
+      sbChunkBatchRecv: 0x08,
       sbClientStatus: 0x0a,
-      sbPlayerPosRot: 0x1d,
       sbKeepAlive: 0x1a,
+      sbPlayerPosRot: 0x1d,
       sbPong: 0x29,
       sbSwingArm: 0x3a,
+      cbChunkBatchFinished: 0x0c,
+      cbDisconnect: 0x1d,
       cbKeepAlive: 0x27,
       cbPing: 0x37,
-      cbDisconnect: 0x1d,
       cbSyncPos: 0x42,
       cbSetHealth: 0x62,
       cbStartConfig: 0x70,
@@ -167,48 +130,69 @@ function getPacketMap(protocol) {
   // 1.21 - 1.21.1 (767)
   if (protocol === 767) {
     return {
+      name: '1.21.1 (767)',
+      cfgClientInfo: 0x00,
+      cfgPluginMsg: 0x02,
+      cfgAckFinish: 0x03,
+      cfgKeepAlive: 0x04,
+      cfgPong: 0x05,
+      cfgResPack: 0x06,
+      cfgKnownPacks: 0x07,
+      cbCfgCookie: 0x00,
+      cbCfgPluginMsg: 0x01,
+      cbCfgDisconnect: 0x02,
+      cbCfgFinish: 0x03,
+      cbCfgKeepAlive: 0x04,
+      cbCfgPing: 0x05,
+      cbCfgResPack: 0x09,
+      cbCfgKnownPacks: 0x0e,
+      sbConfirmTp: 0x00,
       sbChatCommand: 0x04,
+      sbChunkBatchRecv: 0x08,
       sbClientStatus: 0x09,
-      sbPlayerPosRot: 0x1b,
       sbKeepAlive: 0x18,
+      sbPlayerPosRot: 0x1b,
       sbPong: 0x27,
       sbSwingArm: 0x36,
+      cbChunkBatchFinished: 0x0c,
+      cbDisconnect: 0x1d,
       cbKeepAlive: 0x26,
       cbPing: 0x35,
-      cbDisconnect: 0x1d,
       cbSyncPos: 0x40,
       cbSetHealth: 0x5d,
       cbStartConfig: 0x69,
     };
   }
-  // 1.20.5 - 1.20.6 (766)
-  if (protocol === 766) {
-    return {
-      sbChatCommand: 0x04,
-      sbClientStatus: 0x09,
-      sbPlayerPosRot: 0x1b,
-      sbKeepAlive: 0x18,
-      sbPong: 0x27,
-      sbSwingArm: 0x36,
-      cbKeepAlive: 0x26,
-      cbPing: 0x35,
-      cbDisconnect: 0x1d,
-      cbSyncPos: 0x40,
-      cbSetHealth: 0x5d,
-      cbStartConfig: 0x69,
-    };
-  }
-  // Default: 1.20.3 - 1.20.4 (765)
+  // 1.20.3 - 1.20.4 (765)
   return {
+    name: '1.20.4 (765)',
+    cfgClientInfo: 0x00,
+    cfgPluginMsg: 0x01,
+    cfgAckFinish: 0x02,
+    cfgKeepAlive: 0x03,
+    cfgPong: 0x04,
+    cfgResPack: 0x04,
+    cfgKnownPacks: null,
+    cbCfgCookie: null,
+    cbCfgPluginMsg: 0x00,
+    cbCfgDisconnect: 0x01,
+    cbCfgFinish: 0x02,
+    cbCfgKeepAlive: 0x03,
+    cbCfgPing: 0x04,
+    cbCfgResPack: 0x05,
+    cbCfgKnownPacks: null,
+    sbConfirmTp: 0x00,
     sbChatCommand: 0x04,
+    sbChunkBatchRecv: 0x07,
     sbClientStatus: 0x08,
-    sbPlayerPosRot: 0x18,
     sbKeepAlive: 0x15,
+    sbPlayerPosRot: 0x18,
     sbPong: 0x24,
     sbSwingArm: 0x33,
+    cbChunkBatchFinished: 0x0c,
+    cbDisconnect: 0x1b,
     cbKeepAlive: 0x24,
     cbPing: 0x33,
-    cbDisconnect: 0x1b,
     cbSyncPos: 0x3e,
     cbSetHealth: 0x5b,
     cbStartConfig: 0x67,
@@ -216,17 +200,12 @@ function getPacketMap(protocol) {
 }
 
 // ---------------- Main Bot Loop ----------------
-async function createBot() {
-  const status = await queryServerStatus(CONFIG.host, CONFIG.port);
-  if (!status.online) {
-    console.log(`[Ping] Server offline/hibernating (${status.reason}). Retrying in 15s...`);
-    setTimeout(createBot, 15000);
-    return;
-  }
-
-  const protocol = CONFIG.forceProtocolVersion || status.protocol;
+function createBot() {
+  const protocol = CONFIG.protocolCandidates[candidateIndex % CONFIG.protocolCandidates.length];
   const pktMap = getPacketMap(protocol);
-  console.log(`[Ping] Server online! Version: "${status.versionName}" | Protocol: ${status.protocol} (Using: ${protocol})`);
+
+  console.log('----------------------------------------------------------------');
+  console.log(`[Bot] Connecting to ${CONFIG.host}:${CONFIG.port} using ${pktMap.name}...`);
 
   const socket = net.createConnection({ host: CONFIG.host, port: CONFIG.port });
   socket.setNoDelay(true);
@@ -239,6 +218,7 @@ async function createBot() {
   let reconnecting = false;
   let antiAfkTimer = null;
   let playPacketCount = 0;
+  let joinTimestamp = 0;
 
   const pos = { x: 0, y: 64, z: 0, yaw: 0, pitch: 0, onGround: true, ready: false, toggle: false };
 
@@ -248,8 +228,17 @@ async function createBot() {
     if (antiAfkTimer) clearInterval(antiAfkTimer);
     socket.destroy();
 
+    // If bot disconnected within 5 seconds of joining, rotate protocol candidate!
+    const survivalMs = joinTimestamp > 0 ? Date.now() - joinTimestamp : 0;
+    if (survivalMs < 5000) {
+      candidateIndex++;
+      console.log(`[Bot] Dropped immediately (${survivalMs}ms). Rotating protocol candidate to ${getPacketMap(CONFIG.protocolCandidates[candidateIndex % CONFIG.protocolCandidates.length]).name}...`);
+    } else {
+      reconnectAttempts = 0;
+    }
+
     const delay = Math.min(
-      CONFIG.baseReconnectDelayMs * Math.pow(1.4, reconnectAttempts),
+      CONFIG.baseReconnectDelayMs * Math.pow(1.3, reconnectAttempts),
       CONFIG.maxReconnectDelayMs
     );
     reconnectAttempts++;
@@ -283,7 +272,7 @@ async function createBot() {
   };
 
   socket.on('connect', () => {
-    console.log(`[Bot] Connected! Handshaking with protocol ${protocol}...`);
+    console.log(`[Bot] TCP Connected! Sending Handshake & Login Start...`);
     const portBuf = Buffer.alloc(2);
     portBuf.writeUInt16BE(CONFIG.port, 0);
     socket.write(
@@ -322,21 +311,25 @@ async function createBot() {
       const id = idRes.value;
       const body = packetData.subarray(idRes.size);
 
+      // ---------------- STATE: LOGIN ----------------
       if (state === 'login') {
         if (id === 0x00) {
           console.log('[Login] Kicked:', body.toString('utf8'));
           scheduleReconnect('Kicked during login');
           return;
         } else if (id === 0x01) {
-          console.log('[Login] Server is online-mode=true (requires Microsoft account).');
+          console.log('[Login] Server requires Microsoft authentication (online-mode=true).');
           scheduleReconnect('Online mode enabled');
           return;
         } else if (id === 0x02) {
-          console.log('[Login] Success! Entering configuration...');
+          console.log('[Login] Success! Sending Login Acknowledged (0x03)...');
           socket.write(makePacket(0x03, Buffer.alloc(0), threshold));
           state = 'config';
 
-          socket.write(makePacket(0x01, Buffer.concat([writeString('minecraft:brand'), writeString('vanilla')]), threshold));
+          // Send Brand + Client Information
+          socket.write(
+            makePacket(pktMap.cfgPluginMsg, Buffer.concat([writeString('minecraft:brand'), writeString('vanilla')]), threshold)
+          );
           const clientInfo = Buffer.concat([
             writeString('en_US'),
             Buffer.from([0x04]),
@@ -347,32 +340,35 @@ async function createBot() {
             Buffer.from([0x00]),
             Buffer.from([0x01]),
           ]);
-          socket.write(makePacket(0x00, clientInfo, threshold));
+          socket.write(makePacket(pktMap.cfgClientInfo, clientInfo, threshold));
         } else if (id === 0x03) {
           const threshRes = readVarInt(body, 0);
           if (threshRes) threshold = threshRes.value;
         }
-      } else if (state === 'config') {
-        if (id === 0x01) {
+      }
+
+      // ---------------- STATE: CONFIGURATION ----------------
+      else if (state === 'config') {
+        if (id === pktMap.cbCfgDisconnect) {
           console.log('[Config] Kicked:', body.toString('utf8'));
           scheduleReconnect('Kicked during config');
           return;
-        } else if (id === 0x03) {
-          socket.write(makePacket(0x03, body, threshold));
-        } else if (id === 0x04) {
-          socket.write(makePacket(0x04, body, threshold));
-        } else if (id === 0x05) {
+        } else if (id === pktMap.cbCfgKeepAlive) {
+          socket.write(makePacket(pktMap.cfgKeepAlive, body, threshold));
+        } else if (id === pktMap.cbCfgPing) {
+          socket.write(makePacket(pktMap.cfgPong, body, threshold));
+        } else if (id === pktMap.cbCfgResPack) {
           const uuid = body.subarray(0, 16);
-          socket.write(makePacket(0x04, Buffer.concat([uuid, writeVarInt(3)]), threshold));
-          socket.write(makePacket(0x04, Buffer.concat([uuid, writeVarInt(0)]), threshold));
-        } else if (id === 0x0e) {
-          // Select Known Packs (1.20.5+ / 1.21+) -> Reply 0x07 with 0 known packs
-          console.log('[Config] Replying to Select Known Packs (0x0E -> 0x07)...');
-          socket.write(makePacket(0x07, writeVarInt(0), threshold));
-        } else if (id === 0x02) {
-          console.log('[Play] Bot joined the server!');
-          socket.write(makePacket(0x02, Buffer.alloc(0), threshold));
+          socket.write(makePacket(pktMap.cfgResPack, Buffer.concat([uuid, writeVarInt(3)]), threshold));
+          socket.write(makePacket(pktMap.cfgResPack, Buffer.concat([uuid, writeVarInt(0)]), threshold));
+        } else if (pktMap.cbCfgKnownPacks !== null && id === pktMap.cbCfgKnownPacks) {
+          console.log('[Config] Replying to Known Packs...');
+          socket.write(makePacket(pktMap.cfgKnownPacks, writeVarInt(0), threshold));
+        } else if (id === pktMap.cbCfgFinish) {
+          console.log(`[Play] Finish Configuration received -> Sending Ack (0x${pktMap.cfgAckFinish.toString(16)})!`);
+          socket.write(makePacket(pktMap.cfgAckFinish, Buffer.alloc(0), threshold));
           state = 'play';
+          joinTimestamp = Date.now();
           startAntiAfk();
 
           setTimeout(() => {
@@ -385,25 +381,24 @@ async function createBot() {
               }, 2000);
             }
           }, 3000);
-        } else {
-          console.log(`[Config] Unhandled packet 0x${id.toString(16)} (${body.length} bytes)`);
         }
-      } else if (state === 'play') {
-        playPacketCount++;
-        if (CONFIG.debugPackets && playPacketCount <= 20) {
-          console.log(`[Play-Debug #${playPacketCount}] Packet 0x${id.toString(16)} (${body.length} bytes)`);
-        }
+      }
 
-        if (playPacketCount === 30) {
-          reconnectAttempts = 0; // Reset backoff once stable in Play
+      // ---------------- STATE: PLAY ----------------
+      else if (state === 'play') {
+        playPacketCount++;
+        if (CONFIG.debugPackets && playPacketCount <= 25) {
+          console.log(`[Play-Debug #${playPacketCount}] Packet 0x${id.toString(16)} (${body.length} bytes)`);
         }
 
         if (id === pktMap.cbKeepAlive && body.length === 8) {
           socket.write(makePacket(pktMap.sbKeepAlive, body, threshold));
         } else if (id === pktMap.cbPing && body.length === 4) {
           socket.write(makePacket(pktMap.sbPong, body, threshold));
+        } else if (id === pktMap.cbChunkBatchFinished) {
+          // Crucial for 1.20.2+: Acknowledge chunk batch so server keeps streaming world & keeps connection alive!
+          socket.write(makePacket(pktMap.sbChunkBatchRecv, writeFloat(20.0), threshold));
         } else if (id === pktMap.cbSyncPos && body.length >= 34) {
-          // Handle 1.21.2+ (tpId first) vs 1.20.4-1.21.1 (coords first)
           if (protocol >= 768) {
             const tpId = readVarInt(body, 0);
             if (tpId) {
@@ -416,7 +411,7 @@ async function createBot() {
                 pos.pitch = body.readFloatBE(off + 52);
                 pos.ready = true;
               }
-              socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
+              socket.write(makePacket(pktMap.sbConfirmTp, writeVarInt(tpId.value), threshold));
               sendPosRot();
             }
           } else {
@@ -436,7 +431,7 @@ async function createBot() {
 
             const tpId = readVarInt(body, 33);
             if (tpId) {
-              socket.write(makePacket(0x00, writeVarInt(tpId.value), threshold));
+              socket.write(makePacket(pktMap.sbConfirmTp, writeVarInt(tpId.value), threshold));
               sendPosRot();
             }
           }
@@ -449,9 +444,9 @@ async function createBot() {
             }, 1000);
           }
         } else if (id === pktMap.cbStartConfig) {
-          console.log('[Play] Proxy switching server -> re-entering config...');
+          console.log('[Play] Server switching back to Configuration state...');
           state = 'config';
-          socket.write(makePacket(0x0c, Buffer.alloc(0), threshold));
+          socket.write(makePacket(protocol >= 768 ? 0x0d : 0x0c, Buffer.alloc(0), threshold));
         } else if (id === pktMap.cbDisconnect) {
           console.log('[Play] Kicked from server:', body.toString('utf8'));
           scheduleReconnect('Kicked from server');
@@ -461,8 +456,9 @@ async function createBot() {
     }
   });
 
+  socket.on('end', () => console.log('[Socket] Remote server sent FIN (end of stream)'));
   socket.on('timeout', () => scheduleReconnect('Socket timeout'));
-  socket.on('close', () => scheduleReconnect('Connection closed'));
+  socket.on('close', (hadError) => scheduleReconnect(`Connection closed (hadError=${hadError})`));
   socket.on('error', (err) => scheduleReconnect(`Socket error: ${err.message}`));
 }
 
